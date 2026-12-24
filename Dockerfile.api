@@ -1,0 +1,22 @@
+FROM python:3.12-slim
+
+# libgomp is required by LightGBM
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements-api.txt .
+RUN pip install --no-cache-dir -r requirements-api.txt
+
+COPY app/__init__.py app/main.py app/
+# The trained pipeline and its metadata (run `python -m src.models.train` first)
+COPY models/lightgbm_pipeline.joblib models/lightgbm_pipeline.metadata.json models/
+
+ENV MODEL_PATH=/app/models/lightgbm_pipeline.joblib
+EXPOSE 8000
+HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
+  CMD python -c "import urllib.request as u; u.urlopen('http://localhost:8000/health')"
+
+RUN useradd --create-home appuser
+USER appuser
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

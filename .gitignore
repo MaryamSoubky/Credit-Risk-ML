@@ -1,3 +1,17 @@
 .venv/
-.ipynb_checkpoints/
 __pycache__/
+*.pyc
+.ipynb_checkpoints/
+.pytest_cache/
+
+# MLflow local tracking data
+mlflow.db
+mlruns/
+mlartifacts/
+
+# Trained models: regenerate with `python -m src.models.train`.
+# The API Docker image needs models/lightgbm_pipeline.joblib, so remove these two lines
+# if you want to commit the model (it is small, under 5 MB).
+models/*.joblib
+models/*.metadata.json
+!models/.gitkeep

@@ -13,6 +13,8 @@ NOMINAL_COLS = ["person_home_ownership", "loan_intent"]
 GRADE_COL = ["loan_grade"]
 BINARY_COL = ["cb_person_default_on_file"]
 
+FEATURE_COLS = NUM_COLS + NOMINAL_COLS + GRADE_COL + BINARY_COL
+
 
 def build_preprocessor():
     numeric = Pipeline([

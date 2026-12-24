@@ -1,6 +1,32 @@
 # Credit Risk Detection
 
-Predicting whether a loan will default, using an EDA notebook, five baseline classifiers, and two tuned gradient-boosting models (XGBoost and LightGBM), all built as scikit-learn Pipelines. The best model is explained with SHAP.
+Predicting whether a loan will default. The project covers the full path from data to a running service: an EDA notebook, five baseline classifiers, tuned XGBoost and LightGBM pipelines with SHAP explanations, experiments logged in **MLflow**, a **containerized FastAPI prediction service** and a **Streamlit demo**.
+
+```mermaid
+flowchart LR
+    A[data/raw CSV] --> B[Notebook: EDA and cleaning]
+    B --> C[data/processed CSV]
+    C --> D[src/models/train.py]
+    D -->|params, metrics, model| E[(MLflow)]
+    D --> F[models/lightgbm_pipeline.joblib]
+    F --> G[FastAPI service :8000]
+    G --> H[Streamlit demo :8501]
+```
+
+## Contents
+1. [Problem](#1-problem)
+2. [Data](#2-data)
+3. [Approach](#3-approach)
+4. [Results](#4-results)
+5. [Explainability (SHAP)](#5-explainability-shap)
+6. [Limitations](#6-limitations)
+7. [Quick start](#7-quick-start)
+8. [Training and experiment tracking](#8-training-and-experiment-tracking)
+9. [Prediction API](#9-prediction-api)
+10. [Streamlit demo](#10-streamlit-demo)
+11. [Docker](#11-docker)
+12. [Tests](#12-tests)
+13. [Project structure](#13-project-structure)
 
 ## 1. Problem
 
@@ -9,7 +35,7 @@ Lenders lose money when borrowers default. The goal is to predict, from a borrow
 ## 2. Data
 
 - **Source:** Credit Risk Dataset (`credit_risk_dataset.csv`), Kaggle
-- **Size:** 32,581 rows and 12 columns (32,416 after cleaning)
+- **Size:** 32,581 rows and 12 columns (32,416 after removing duplicates, 32,411 after outlier cleaning)
 - **Target:** `loan_status`, imbalanced at roughly 22% defaults
 
 | Column | Description |
@@ -37,7 +63,7 @@ Lenders lose money when borrowers default. The goal is to predict, from a borrow
 ### 3.2 Missing values
 - `person_emp_length`: 2.74% missing. `loan_int_rate`: 9.55% missing.
 - Missingness in `loan_int_rate` is about 8 to 11% in every loan grade, so it does not appear to depend on grade.
-- Filled with the **median**. The final models do this inside the Pipeline, so medians are learned from training data only.
+- Filled with the **median**, inside the Pipeline, so medians are learned from training data only.
 
 ### 3.3 Outliers
 - Rows with age above 100 were removed.
@@ -52,7 +78,7 @@ Lenders lose money when borrowers default. The goal is to predict, from a borrow
 | `loan_grade` | `OrdinalEncoder` (A to G) |
 | `cb_person_default_on_file` | `OrdinalEncoder` (N, Y) |
 
-The data is split 80/20 with a stratified `train_test_split`. After encoding there are 19 model features.
+The data is split 80/20 with a stratified `train_test_split`. After encoding there are 19 model features. The pipeline is defined once in `src/features/preprocessing.py`.
 
 ### 3.5 Models
 - **Baselines:** Logistic Regression, Gaussian Naive Bayes, Random Forest, Gradient Boosting and SVM (RBF).
@@ -81,6 +107,8 @@ XGBoost and LightGBM were tuned with `RandomizedSearchCV` on the training data o
 The baselines keep fixed settings and were not tuned.
 
 ## 4. Results
+
+The tables below come from the notebook run. `src/models/train.py` repeats the tuning for XGBoost and LightGBM with the same split and search settings, and logs each run to MLflow, so its numbers should land close to these but not necessarily match to the last digit.
 
 **5-fold stratified cross-validation (training data, baselines)**
 
@@ -113,7 +141,7 @@ PR AUC (average precision) on the test set: XGBoost 0.910, LightGBM 0.910, Gradi
 | Gradient Boosting | 271 | 374 |
 
 **Takeaways**
-- **XGBoost and LightGBM** have the best ROC AUC and PR AUC. They are effectively tied, and either one is a fine choice.
+- **XGBoost and LightGBM** have the best ROC AUC and PR AUC. They are effectively tied, so the service uses LightGBM by default (set `MODEL_PATH` to serve the XGBoost pipeline instead).
 - Compared with **Gradient Boosting**, the tuned models catch about the same share of defaults (recall about 0.80) with far fewer false alarms: precision rises from 0.75 to about 0.85.
 - **Random Forest** has the highest precision and accuracy but misses more defaults (recall 0.71).
 - **Logistic Regression** is a simple, interpretable baseline that still reaches a recall of about 0.79, but it flags many good borrowers as defaults.
@@ -144,38 +172,210 @@ SHAP describes how the model uses each feature. It does not show that changing a
 - Capped income no longer exactly matches `loan_percent_income`.
 - Only XGBoost and LightGBM were tuned. The baselines use fixed settings, so part of the gap reflects tuning effort.
 - All metrics use a 0.5 cutoff. No probability-threshold tuning has been done.
-- Class weighting inflates predicted scores, so they should be calibrated before being read as default probabilities.
+- Class weighting inflates predicted scores, so they should be calibrated before being read as default probabilities. The API therefore returns a `risk_score`, not a probability of default.
 - The differences among the top models (about 0.01 AUC) come from a single train/test split.
 - Age, income and home ownership are model inputs. No fairness testing has been done.
+- The demo is a portfolio project. The model is not validated for real lending decisions.
 
----
+## 7. Quick start
+
+You need Python 3.12 and, for the containers, Docker with Docker Compose.
+
+```bash
+git clone https://github.com/MaryamSoubky/Credit-Risk-ML.git
+cd Credit-Risk-ML
+
+python -m venv .venv
+.venv\Scripts\activate            # Windows. On Mac/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Download `credit_risk_dataset.csv` from Kaggle into `data/raw/`, then run the notebook `notebooks/Credit_Risk_Detection.ipynb` from top to bottom. It writes the cleaned data to `data/processed/credit_risk_clean.csv`.
+
+Train the model and start the services:
+
+```bash
+python -m src.models.train            # writes models/lightgbm_pipeline.joblib
+docker compose up --build
+```
+
+| Service | URL |
+|---|---|
+| Streamlit demo | http://localhost:8501 |
+| API and interactive docs | http://localhost:8000/docs |
+
+The trained model is not stored in git (see `.gitignore`), so run the training step before `docker compose up --build`. The API image copies the model file in at build time and the build fails if it is missing.
+
+## 8. Training and experiment tracking
+
+```bash
+python -m src.models.train                  # tune LightGBM (default)
+python -m src.models.train --model xgboost
+python -m src.models.train --model both
+python -m src.models.train --n-iter 5       # quick smoke test
+python -m src.models.train --no-mlflow      # skip tracking
+```
+
+Run it from the project root. The script reads `data/processed/credit_risk_clean.csv`, runs a 30-candidate randomized search with 5-fold stratified cross-validation scored on PR AUC (same as the notebook), prints the test-set metrics and saves the pipeline plus a `*.metadata.json` file (metrics, best parameters, library versions, data hash) into `models/`. The whole search takes a few minutes per model.
+
+**What MLflow records for every run**
+
+| Kind | Logged |
+|---|---|
+| Parameters | the best hyperparameters, `n_iter`, CV folds, split and CV seeds, threshold, train/test sizes, train default rate |
+| Metrics | cross-validated PR AUC; test accuracy, precision, recall, F1, ROC AUC, PR AUC; confusion matrix counts |
+| Artifacts | the full fitted pipeline (preprocessing and model), the metadata JSON |
+| Tags | model type and a short hash of the training data |
+
+**Viewing the runs.** By default the runs are written to a local SQLite file, `mlflow.db`:
+
+```bash
+mlflow ui --backend-store-uri sqlite:///mlflow.db     # open http://localhost:5000
+```
+
+To use the tracking server from Docker Compose instead:
+
+```bash
+docker compose --profile tracking up -d mlflow
+# macOS/Linux
+MLFLOW_TRACKING_URI=http://localhost:5000 python -m src.models.train --model both
+# Windows PowerShell
+$env:MLFLOW_TRACKING_URI = "http://localhost:5000"; python -m src.models.train --model both
+```
+
+Compare runs in the MLflow UI by selecting several and clicking **Compare**. Use `--experiment NAME` to keep a separate set of runs.
+
+## 9. Prediction API
+
+A FastAPI service (`app/main.py`) loads the saved pipeline at startup and scores loan applications.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Liveness check and whether the model is loaded |
+| GET | `/model-info` | Model name, threshold, test metrics, best parameters, library versions |
+| POST | `/predict` | Score one loan |
+| POST | `/predict/batch` | Score 1 to 1000 loans |
+| GET | `/docs` | Interactive Swagger UI |
+
+Example request:
+
+```bash
+curl -X POST http://localhost:8000/predict \
+  -H "Content-Type: application/json" \
+  -d '{
+    "person_age": 28,
+    "person_income": 55000,
+    "person_home_ownership": "RENT",
+    "person_emp_length": 4,
+    "loan_intent": "PERSONAL",
+    "loan_grade": "D",
+    "loan_amnt": 10000,
+    "loan_int_rate": 14.5,
+    "cb_person_default_on_file": "N",
+    "cb_person_cred_hist_length": 5
+  }'
+```
+
+Example response:
+
+```json
+{"risk_score": 0.4453, "predicted_default": false, "threshold": 0.5}
+```
+
+Notes:
+- `risk_score` is a model score between 0 and 1. It is **not** a calibrated probability of default (see the limitations).
+- `person_emp_length` and `loan_int_rate` may be omitted. The pipeline imputes them with the training medians.
+- `loan_percent_income` is computed from `loan_amnt / person_income` if you leave it out.
+- Invalid input (an unknown grade, an age under 18, and so on) returns HTTP 422 with the reason.
+- The cutoff is 0.5 by default. Set the `RISK_THRESHOLD` environment variable to change it.
+- If no model file is found, `/health` reports `model_loaded: false` and the prediction endpoints return 503.
+
+To run it without Docker: `uvicorn app.main:app --reload` from the project root. Set `MODEL_PATH` to serve a different pipeline, for example the XGBoost one.
+
+## 10. Streamlit demo
+
+`app/streamlit_app.py` is a small form that sends an application to the API and shows the risk score and whether it crosses the cutoff. It only talks to the API, so the same service could be used by any other client. It reads the API address from the `API_URL` environment variable (default `http://localhost:8000`).
+
+Without Docker, start the API and then:
+
+```bash
+streamlit run app/streamlit_app.py
+```
+
+## 11. Docker
+
+| File | Image |
+|---|---|
+| `Dockerfile.api` | FastAPI service on `python:3.12-slim`. Copies in only the app code and the trained pipeline, runs as a non-root user and has a health check. |
+| `Dockerfile.ui` | Streamlit demo. Reaches the API at `http://api:8000` on the Compose network. |
+| `Dockerfile.mlflow` | Optional MLflow tracking server with a SQLite backend and proxied artifact storage. |
+| `docker-compose.yml` | Starts `api` and `ui`. The `ui` service waits for the API health check. `mlflow` only starts with `--profile tracking`. |
+
+Useful commands:
+
+```bash
+docker compose up --build              # api + ui
+docker compose up -d --build           # same, in the background
+docker compose logs -f api
+docker compose --profile tracking up -d mlflow
+docker compose down
+```
+
+Run only the API image:
+
+```bash
+docker build -f Dockerfile.api -t credit-risk-api .
+docker run --rm -p 8000:8000 credit-risk-api
+```
+
+**Keep the library versions in sync.** A saved scikit-learn / LightGBM pipeline only loads reliably with the library versions it was trained with. The training script writes them to `models/lightgbm_pipeline.metadata.json`. After training, pin `scikit-learn` and `lightgbm` in `requirements-api.txt` to those exact versions (for example `scikit-learn==1.7.2`) before building the image.
+
+## 12. Tests
+
+```bash
+python -m pytest -q
+```
+
+The tests in `tests/test_api.py` start the API in-process and check the health endpoint, a prediction, missing optional fields, input validation, batch scoring, and that a risky application scores higher than a safe one. They are skipped if no trained model exists.
+
+## 13. Project structure
+
+```
+.
+├── app/
+│   ├── main.py                  # FastAPI service
+│   └── streamlit_app.py         # Streamlit demo
+├── data/
+│   ├── raw/                     # original Kaggle CSV (never edited)
+│   └── processed/               # cleaned CSV written by the notebook
+├── models/                      # saved pipelines and metadata (generated)
+├── notebooks/
+│   └── Credit_Risk_Detection.ipynb
+├── reports/
+│   └── figures/                 # plots used in the write-up
+├── src/
+│   ├── features/preprocessing.py   # columns and preprocessing pipeline
+│   ├── models/train.py             # tuning, evaluation, MLflow logging, saving
+│   └── visualization/plots.py      # ROC, PR and SHAP plot helpers
+├── tests/test_api.py
+├── Dockerfile.api
+├── Dockerfile.ui
+├── Dockerfile.mlflow
+├── docker-compose.yml
+├── requirements.txt             # full development environment
+├── requirements-api.txt         # API image
+├── requirements-ui.txt          # Streamlit image
+└── README.md
+```
 
 ## Possible next steps
 - Tune the decision threshold to trade precision against recall, ideally from the real cost of a missed default versus a false alarm.
-- Calibrate the predicted probabilities.
+- Calibrate the predicted probabilities, then return a real default probability from the API.
 - Try the model without `loan_grade` and `loan_int_rate` to reduce lender-assigned signal.
 - Tune the baseline models with the same search for a like-for-like comparison.
 - Compare class weighting with resampling such as SMOTE (inside the cross-validation folds).
 - Run fairness checks across age and home-ownership groups.
+- Register the best model in the MLflow Model Registry and load it from there in the API.
 
 ## Tech stack
-Python, pandas, NumPy, scikit-learn, XGBoost, LightGBM, SHAP, matplotlib, seaborn
-
-## How to run
-```bash
-git clone https://github.com/MaryamSoubky/Credit-Risk-ML.git
-cd Credit-Risk-ML
-pip install pandas numpy matplotlib seaborn scikit-learn xgboost lightgbm shap jupyter
-jupyter notebook Credit_Risk_Detection.ipynb
-```
-Download `credit_risk_dataset.csv` from Kaggle and place it next to the notebook. Update the path in the first data-loading cell, which currently points to `/content/credit_risk_dataset.csv` (Google Colab).
-
-The randomized searches fit 150 models each and take a few minutes. LightGBM may print "X does not have valid feature names" warnings during cross-validation. They are harmless and do not affect results.
-
-## Project structure
-```
-.
-├── Credit_Risk_Detection.ipynb
-├── credit_risk_dataset.csv
-└── README.md
-```
+Python, pandas, NumPy, scikit-learn, XGBoost, LightGBM, SHAP, matplotlib, seaborn, MLflow, FastAPI, Streamlit, Docker

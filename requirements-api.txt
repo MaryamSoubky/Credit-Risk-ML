@@ -1,0 +1,10 @@
+# Runtime dependencies for the prediction API image.
+# scikit-learn and lightgbm must match the versions used to train the model
+# (they are printed in models/lightgbm_pipeline.metadata.json). Pin them after training.
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pandas>=2.0
+numpy>=1.26
+scikit-learn>=1.4
+lightgbm>=4.3
+joblib>=1.3
